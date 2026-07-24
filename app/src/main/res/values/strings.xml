@@ -1,20 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:tools="http://schemas.android.com/tools">
+<resources>
     <string name="app_name">MobWhispr</string>
     <string name="settings_title">MobWhispr setup</string>
-    <string name="mic_start">Record 3 s</string>
-    <string name="mic_recording">Recording…</string>
-    <string name="mic_settings">Setup</string>
+
+    <!-- Keyboard button -->
+    <string name="mic_start">Dictate</string>
+    <string name="mic_stop">Stop</string>
+    <string name="mic_working">Working…</string>
+    <string name="mic_setup">Set up</string>
     <string name="mic_retry">Try again</string>
-    <string name="status_ready">Ready for the microphone feasibility test</string>
-    <string name="status_recording">Speak now. Capturing raw audio for 3 seconds…</string>
-    <string name="status_setup_required">Microphone permission is required</string>
-    <string name="status_error">No non-zero microphone samples were captured</string>
+
+    <!-- Keyboard status line -->
+    <string name="status_ready">Tap Dictate and speak.</string>
+    <string name="status_recording">Recording. Tap Stop when you are done.</string>
     <string name="status_transcribing">Transcribing…</string>
-    <string name="setup_description">This feasibility build verifies that an active input method can capture microphone audio.</string>
+    <string name="status_setup_key">Add your Groq API key in MobWhispr settings.</string>
+    <string name="status_setup_permission">Grant microphone access in MobWhispr settings.</string>
+    <string name="status_error_generic">Something went wrong. Tap to try again.</string>
+    <string name="status_error_microphone">The microphone is unavailable. Tap to try again.</string>
+    <string name="status_error_capture">Recording failed. Tap to try again.</string>
+    <string name="status_error_no_audio">No audio was recorded. Tap to try again.</string>
+    <string name="status_error_key">Invalid API key. Check it in MobWhispr settings.</string>
+    <string name="status_error_too_long">The recording is too long for the endpoint.</string>
+    <string name="status_error_rate_limit">Rate limit reached. Try again shortly.</string>
+    <string name="status_error_network">Network error. Tap to try again.</string>
+    <string name="status_error_empty_result">No speech was recognized. Tap to try again.</string>
+    <string name="status_error_no_target">The text field was lost before the text arrived.</string>
+
+    <!-- Settings screen -->
+    <string name="setup_description">MobWhispr dictates into any app. It needs your own Groq API key and microphone access.</string>
+    <string name="api_key_label">Groq API key</string>
+    <string name="api_key_hint">Paste your API key</string>
+    <string name="api_key_save">Save API key</string>
+    <string name="api_key_present">API key: saved</string>
+    <string name="api_key_missing">API key: not set</string>
+    <string name="api_key_saved">API key saved</string>
+    <string name="api_key_cleared">API key cleared</string>
     <string name="permission_granted">Microphone permission: granted</string>
     <string name="permission_denied">Microphone permission: not granted</string>
     <string name="grant_microphone_permission">Grant microphone permission</string>
     <string name="open_keyboard_settings">Enable MobWhispr keyboard</string>
-    <string name="spike_instructions" tools:ignore="Typos">After granting permission, enable MobWhispr in system keyboard settings. Open any text field, switch to MobWhispr, and tap “Record 3 s”. A successful capture inserts “ok”.</string>
+    <string name="keyboard_settings_unavailable">Keyboard settings are unavailable on this device.</string>
+    <string name="setup_instructions">Save your key, grant microphone access, then enable MobWhispr in the system keyboard settings. Open any text field, switch to MobWhispr and tap Dictate. The key is stored only on this device.</string>
 </resources>

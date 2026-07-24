@@ -4,78 +4,267 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
+import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
-import android.inputmethodservice.InputMethodService
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.TextView
-import kotlin.math.abs
 
+/**
+ * The MobWhispr keyboard: one button that records speech, uploads it for
+ * transcription and commits the resulting text into the focused field.
+ *
+ * All state lives in a single [State] enum rendered by [render]. Every asynchronous
+ * result carries the session number it was started with; any lifecycle event that
+ * invalidates the keyboard cancels the recorder and the upload and bumps that
+ * number, so stale callbacks can neither change the UI nor commit text.
+ */
 class DictationImeService : InputMethodService() {
+
     private enum class State {
+        /** The API key or the microphone permission is missing. */
         NEEDS_SETUP,
+
+        /** Ready; a tap starts recording. */
         IDLE,
+
+        /** Recording; a tap stops and transcribes. */
         RECORDING,
+
+        /** Uploading and awaiting text; taps are ignored. */
         TRANSCRIBING,
+
+        /** Something failed; a tap re-checks the setup and returns to idle. */
         ERROR,
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val recorder = Recorder(mainHandler)
 
-    @Volatile
-    private var captureSession = 0
+    private lateinit var prefs: Prefs
 
-    @Volatile
-    private var audioRecord: AudioRecord? = null
+    /** Main-thread only. Incremented whenever pending work must be abandoned. */
+    private var session = 0
 
-    private lateinit var micButton: Button
-    private lateinit var statusText: TextView
+    private var uploadClient: TranscriptionClient? = null
+    private var micButton: Button? = null
+    private var statusText: TextView? = null
     private var state = State.NEEDS_SETUP
+    private var errorMessage = R.string.status_error_generic
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+    }
 
     @SuppressLint("InflateParams")
     override fun onCreateInputView(): View {
         val view = layoutInflater.inflate(R.layout.keyboard, null)
-        micButton = view.findViewById(R.id.mic_button)
+        val button = view.findViewById<Button>(R.id.mic_button)
+        micButton = button
         statusText = view.findViewById(R.id.status_text)
-        micButton.setOnClickListener { onMicClicked() }
-        refreshSetupState()
+        button.setOnClickListener { onMicClicked() }
+        applyNavigationBarInsets(view)
+        render(setupState())
         return view
+    }
+
+    /**
+     * Keeps the keyboard controls above Android's transparent navigation bar. Newer
+     * Android versions draw IME content edge-to-edge, otherwise the system collapse
+     * and IME-picker buttons can overlap the Dictate button and status text.
+     */
+    @Suppress("DEPRECATION")
+    private fun applyNavigationBarInsets(view: View) {
+        val initialLeft = view.paddingLeft
+        val initialTop = view.paddingTop
+        val initialRight = view.paddingRight
+        val initialBottom = view.paddingBottom
+        view.setOnApplyWindowInsetsListener { target, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val navigation = insets.getInsets(WindowInsets.Type.navigationBars())
+                target.setPadding(
+                    initialLeft + navigation.left,
+                    initialTop + navigation.top,
+                    initialRight + navigation.right,
+                    initialBottom + navigation.bottom,
+                )
+            } else {
+                target.setPadding(
+                    initialLeft + insets.systemWindowInsetLeft,
+                    initialTop + insets.systemWindowInsetTop,
+                    initialRight + insets.systemWindowInsetRight,
+                    initialBottom + insets.systemWindowInsetBottom,
+                )
+            }
+            insets
+        }
+        view.requestApplyInsets()
     }
 
     override fun onWindowShown() {
         super.onWindowShown()
-        if (::micButton.isInitialized && state != State.RECORDING) {
-            refreshSetupState()
-        }
+        // A fresh window starts clean: pick up a key or permission granted meanwhile.
+        if (state != State.RECORDING && state != State.TRANSCRIBING) render(setupState())
     }
 
     override fun onWindowHidden() {
-        cancelCapture()
+        abandonWork()
         super.onWindowHidden()
     }
 
     override fun onFinishInput() {
-        cancelCapture()
+        abandonWork()
         super.onFinishInput()
+    }
+
+    override fun onDestroy() {
+        abandonWork()
+        micButton = null
+        statusText = null
+        super.onDestroy()
+    }
+
+    /**
+     * Cancels the recorder and the upload, then invalidates the session so results
+     * already queued for the main thread are dropped. Cancellation always happens
+     * before the owning reference is cleared.
+     */
+    private fun abandonWork() {
+        recorder.cancel()
+        uploadClient?.cancel()
+        uploadClient = null
+        session++
+        if (state == State.RECORDING || state == State.TRANSCRIBING) render(setupState())
     }
 
     private fun onMicClicked() {
         when (state) {
             State.NEEDS_SETUP -> openSettings()
-            State.IDLE -> startCapture()
-            State.ERROR -> render(State.IDLE)
-            State.RECORDING, State.TRANSCRIBING -> Unit
+            State.IDLE -> startRecording()
+            State.RECORDING -> stopRecording()
+            State.TRANSCRIBING -> Unit
+            State.ERROR -> {
+                if (errorMessage == R.string.status_error_key) openSettings()
+                else render(setupState())
+            }
         }
     }
 
-    private fun refreshSetupState() {
-        render(if (hasMicrophonePermission()) State.IDLE else State.NEEDS_SETUP)
+    private fun startRecording() {
+        val ready = setupState()
+        if (ready != State.IDLE) {
+            render(ready)
+            return
+        }
+        val current = ++session
+        val started = recorder.start { result -> onRecorded(current, result) }
+        if (!started) {
+            fail(R.string.status_error_microphone)
+            return
+        }
+        render(State.RECORDING)
     }
+
+    private fun stopRecording() {
+        if (state != State.RECORDING) return
+        recorder.stop()
+        // The worker still needs to finish the current read; show progress at once
+        // and ignore further taps until the audio arrives.
+        render(State.TRANSCRIBING)
+    }
+
+    private fun onRecorded(recordingSession: Int, result: Recorder.Result) {
+        if (recordingSession != session) return
+        when (result) {
+            is Recorder.Result.Failed -> fail(
+                when (result.failure) {
+                    Recorder.Failure.MICROPHONE_UNAVAILABLE -> R.string.status_error_microphone
+                    Recorder.Failure.CAPTURE_FAILED -> R.string.status_error_capture
+                },
+            )
+
+            is Recorder.Result.Recorded -> {
+                if (result.sampleCount == 0) {
+                    fail(R.string.status_error_no_audio)
+                    return
+                }
+                if (result.reachedCap) Log.i(TAG, "Recording stopped at the duration cap")
+                render(State.TRANSCRIBING)
+                upload(recordingSession, result.wav)
+            }
+        }
+    }
+
+    private fun upload(uploadSession: Int, wav: ByteArray) {
+        val client = TranscriptionClient()
+        uploadClient = client
+        val baseUrl = prefs.baseUrl
+        val apiKey = prefs.apiKey
+        val language = prefs.language
+        val prompt = prefs.prompt
+        Thread({
+            val result = client.transcribe(baseUrl, apiKey, wav, language, prompt)
+            mainHandler.post {
+                if (uploadSession != session || uploadClient !== client) return@post
+                uploadClient = null
+                // Defence in depth: only the state that started this upload commits.
+                if (state != State.TRANSCRIBING) return@post
+                onTranscribed(result)
+            }
+        }, UPLOAD_THREAD_NAME).start()
+    }
+
+    private fun onTranscribed(result: TranscriptionClient.Result) {
+        when (result) {
+            is TranscriptionClient.Result.Success -> commit(result.text)
+            is TranscriptionClient.Result.Failed -> when (result.failure) {
+                TranscriptionClient.Failure.CANCELLED -> render(setupState())
+                TranscriptionClient.Failure.INVALID_KEY -> fail(R.string.status_error_key)
+                TranscriptionClient.Failure.AUDIO_TOO_LARGE -> fail(R.string.status_error_too_long)
+                TranscriptionClient.Failure.RATE_LIMITED -> fail(R.string.status_error_rate_limit)
+                TranscriptionClient.Failure.SERVER_ERROR,
+                TranscriptionClient.Failure.UNEXPECTED_RESPONSE,
+                TranscriptionClient.Failure.NETWORK_ERROR,
+                -> fail(R.string.status_error_network)
+            }
+        }
+    }
+
+    /** Commits the transcription exactly once, then returns the keyboard to idle. */
+    private fun commit(rawText: String) {
+        val text = sanitizeTranscript(rawText)
+        if (text.isEmpty()) {
+            fail(R.string.status_error_empty_result)
+            return
+        }
+        val connection = currentInputConnection
+        if (connection == null) {
+            fail(R.string.status_error_no_target)
+            return
+        }
+        val before = connection.getTextBeforeCursor(1, 0)
+        val spaced = if (needsLeadingSpace(before, text)) " $text" else text
+        // A dead connection reports the failure instead of throwing: without this the
+        // keyboard would claim success while the text went nowhere.
+        if (!connection.commitText(spaced, 1)) {
+            fail(R.string.status_error_no_target)
+            return
+        }
+        render(State.IDLE)
+    }
+
+    private fun fail(messageRes: Int) {
+        errorMessage = messageRes
+        render(State.ERROR)
+    }
+
+    private fun setupState(): State =
+        if (prefs.hasApiKey && hasMicrophonePermission()) State.IDLE else State.NEEDS_SETUP
 
     private fun hasMicrophonePermission(): Boolean =
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -86,148 +275,64 @@ class DictationImeService : InputMethodService() {
         )
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startCapture() {
-        if (!hasMicrophonePermission()) {
-            render(State.NEEDS_SETUP)
-            return
-        }
-
-        val minimumBufferSize = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE_HZ,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
-        if (minimumBufferSize <= 0) {
-            Log.e(TAG, "AudioRecord reported an invalid minimum buffer size: $minimumBufferSize")
-            render(State.ERROR)
-            return
-        }
-
-        val bufferSize = maxOf(minimumBufferSize, READ_BUFFER_SAMPLES * Short.SIZE_BYTES)
-        val recorder = try {
-            AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.MIC)
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SAMPLE_RATE_HZ)
-                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                        .build(),
-                )
-                .setBufferSizeInBytes(bufferSize)
-                .build()
-        } catch (error: RuntimeException) {
-            Log.e(TAG, "Could not create AudioRecord", error)
-            render(State.ERROR)
-            return
-        }
-
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            Log.e(TAG, "AudioRecord did not initialize")
-            recorder.release()
-            render(State.ERROR)
-            return
-        }
-
-        val session = ++captureSession
-        audioRecord = recorder
-        render(State.RECORDING)
-        Thread({ captureThreeSeconds(recorder, session) }, "MobWhispr-audio").start()
-    }
-
-    private fun captureThreeSeconds(recorder: AudioRecord, session: Int) {
-        val samples = ShortArray(READ_BUFFER_SAMPLES)
-        var samplesRead = 0
-        var nonZeroSamples = 0
-        var peakAmplitude = 0
-        var readError: Throwable? = null
-
-        try {
-            recorder.startRecording()
-            while (session == captureSession && samplesRead < TARGET_SAMPLE_COUNT) {
-                val requested = minOf(samples.size, TARGET_SAMPLE_COUNT - samplesRead)
-                val count = recorder.read(samples, 0, requested, AudioRecord.READ_BLOCKING)
-                if (count < 0) {
-                    throw IllegalStateException("AudioRecord read failed with code $count")
-                }
-                for (index in 0 until count) {
-                    val amplitude = abs(samples[index].toInt())
-                    if (amplitude != 0) nonZeroSamples++
-                    if (amplitude > peakAmplitude) peakAmplitude = amplitude
-                }
-                samplesRead += count
-            }
-        } catch (error: Throwable) {
-            if (session == captureSession) readError = error
-        } finally {
-            try {
-                recorder.stop()
-            } catch (_: IllegalStateException) {
-                // The recorder may already be stopped during an IME lifecycle change.
-            }
-            recorder.release()
-            if (audioRecord === recorder) audioRecord = null
-        }
-
-        if (session != captureSession) return
-        Log.i(
-            TAG,
-            "Microphone spike captured $samplesRead samples; " +
-                "$nonZeroSamples were non-zero; peak amplitude was $peakAmplitude",
-        )
-        mainHandler.post {
-            if (session != captureSession) return@post
-            if (readError == null && samplesRead == TARGET_SAMPLE_COUNT && nonZeroSamples > 0) {
-                currentInputConnection?.commitText(SPIKE_RESULT_TEXT, 1)
-                render(State.IDLE)
-            } else {
-                if (readError != null) Log.e(TAG, "Microphone capture failed", readError)
-                render(State.ERROR)
-            }
-        }
-    }
-
-    private fun cancelCapture() {
-        if (state != State.RECORDING) return
-        captureSession++
-        try {
-            audioRecord?.stop()
-        } catch (_: IllegalStateException) {
-            // The worker thread may have stopped it first.
-        }
-        if (::micButton.isInitialized) refreshSetupState()
-    }
-
     private fun render(newState: State) {
         state = newState
-        micButton.isEnabled = newState != State.RECORDING && newState != State.TRANSCRIBING
-        micButton.setText(
+        val button = micButton ?: return
+        // Stop must stay tappable while recording; the upload cannot be interrupted
+        // by the mic button, so it is the only disabled state.
+        button.isEnabled = newState != State.TRANSCRIBING
+        button.setText(
             when (newState) {
-                State.NEEDS_SETUP -> R.string.mic_settings
+                State.NEEDS_SETUP -> R.string.mic_setup
                 State.IDLE -> R.string.mic_start
-                State.RECORDING -> R.string.mic_recording
-                State.TRANSCRIBING -> R.string.mic_recording
-                State.ERROR -> R.string.mic_retry
+                State.RECORDING -> R.string.mic_stop
+                State.TRANSCRIBING -> R.string.mic_working
+                State.ERROR -> if (errorMessage == R.string.status_error_key) {
+                    R.string.mic_setup
+                } else {
+                    R.string.mic_retry
+                }
             },
         )
-        statusText.setText(
+        statusText?.setText(
             when (newState) {
-                State.NEEDS_SETUP -> R.string.status_setup_required
+                State.NEEDS_SETUP -> setupMessage()
                 State.IDLE -> R.string.status_ready
                 State.RECORDING -> R.string.status_recording
                 State.TRANSCRIBING -> R.string.status_transcribing
-                State.ERROR -> R.string.status_error
+                State.ERROR -> errorMessage
             },
         )
     }
 
+    private fun setupMessage(): Int =
+        if (!prefs.hasApiKey) R.string.status_setup_key else R.string.status_setup_permission
+
     private companion object {
         const val TAG = "MobWhispr"
-        const val SAMPLE_RATE_HZ = 16_000
-        const val CAPTURE_SECONDS = 3
-        const val TARGET_SAMPLE_COUNT = SAMPLE_RATE_HZ * CAPTURE_SECONDS
-        const val READ_BUFFER_SAMPLES = 2_048
-        const val SPIKE_RESULT_TEXT = "ok"
+        const val UPLOAD_THREAD_NAME = "MobWhispr-upload"
     }
+}
+
+/**
+ * Prepares the endpoint response for [android.view.inputmethod.InputConnection.commitText]:
+ * carriage returns become newlines, because a bare CR is a control character that
+ * editors render as a stray glyph instead of a line break, and the trailing newline
+ * every transcription endpoint appends is dropped.
+ */
+internal fun sanitizeTranscript(rawText: String): String {
+    val normalized = rawText.replace("\r\n", "\n").replace('\r', '\n')
+    val trimmed = normalized.trimEnd('\n')
+    return if (trimmed.isBlank()) "" else trimmed
+}
+
+/**
+ * True when a single space must be inserted before the transcription: only when a
+ * character precedes the cursor, that character is not whitespace, and the text
+ * does not already start with whitespace.
+ */
+internal fun needsLeadingSpace(textBeforeCursor: CharSequence?, text: String): Boolean {
+    if (textBeforeCursor.isNullOrEmpty()) return false
+    if (textBeforeCursor[textBeforeCursor.length - 1].isWhitespace()) return false
+    return text.isNotEmpty() && !text[0].isWhitespace()
 }

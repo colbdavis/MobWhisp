@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="keyboard_background">#ECEFF1</color>
+    <color name="keyboard_text">#1F1F1F</color>
+    <color name="accent">#455A64</color>
 </resources>

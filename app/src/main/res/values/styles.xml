@@ -2,6 +2,7 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.Light">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#455A64</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:navigationBarColor">@color/keyboard_background</item>
     </style>
 </resources>

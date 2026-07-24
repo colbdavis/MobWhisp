@@ -16,6 +16,36 @@
             android:textSize="18sp" />
 
         <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="@string/api_key_label"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/api_key_field"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:hint="@string/api_key_hint"
+            android:importantForAutofill="no"
+            android:inputType="textPassword"
+            android:maxLines="1" />
+
+        <Button
+            android:id="@+id/api_key_save_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/api_key_save" />
+
+        <TextView
+            android:id="@+id/api_key_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" />
+
+        <TextView
             android:id="@+id/permission_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -40,7 +70,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:text="@string/spike_instructions" />
+            android:text="@string/setup_instructions" />
 
     </LinearLayout>
 </ScrollView>
