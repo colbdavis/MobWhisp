@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">MobWhispr</string>
+    <string name="settings_title">MobWhispr setup</string>
+    <string name="mic_start">Record 3 s</string>
+    <string name="mic_recording">Recording…</string>
+    <string name="mic_settings">Setup</string>
+    <string name="mic_retry">Try again</string>
+    <string name="status_ready">Ready for the microphone feasibility test</string>
+    <string name="status_recording">Speak now. Capturing raw audio for 3 seconds…</string>
+    <string name="status_setup_required">Microphone permission is required</string>
+    <string name="status_error">No non-zero microphone samples were captured</string>
+    <string name="status_transcribing">Transcribing…</string>
+    <string name="setup_description">This feasibility build verifies that an active input method can capture microphone audio.</string>
+    <string name="permission_granted">Microphone permission: granted</string>
+    <string name="permission_denied">Microphone permission: not granted</string>
+    <string name="grant_microphone_permission">Grant microphone permission</string>
+    <string name="open_keyboard_settings">Enable MobWhispr keyboard</string>
+    <string name="spike_instructions" tools:ignore="Typos">After granting permission, enable MobWhispr in system keyboard settings. Open any text field, switch to MobWhispr, and tap “Record 3 s”. A successful capture inserts “ok”.</string>
+</resources>

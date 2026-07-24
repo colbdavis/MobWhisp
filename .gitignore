@@ -1,0 +1,26 @@
+# Gradle and IDE files
+.gradle/
+.idea/
+.claude/
+**/build/
+*.iml
+local.properties
+
+# Secrets and signing material
+.env
+.env.*
+!.env.example
+secrets.properties
+key.properties
+keystore.properties
+*.jks
+*.keystore
+*.pem
+
+# Build artifacts
+*.apk
+*.aab
+
+# Local test recordings
+*.wav
+recordings/
